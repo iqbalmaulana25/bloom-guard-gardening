@@ -12,7 +12,7 @@
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,12 +43,76 @@ try {
     join(out, 'dossier.json'),
     buildDossier(out, caps),
   );
+  summarizeOutput(out);
+  validateOutput(out);
 } catch (err) {
   if (!(err instanceof DossierError)) throw err;
   // buildDossier stops at its first refusal; print every one, each path with the cap it is over, and exit 1. The
   // grader keeps a run's output from you, so a local run (above) is where you read this before you submit.
   console.error(refusalReport(out, 'game', caps, err));
   process.exitCode = 1;
+}
+
+/**
+ * One-line receipt for a successful hand-in, written for this entry: re-reads the dossier that was
+ * just written, walks game/ and screenshots/ under the output directory, and prints the entry title
+ * together with how many files were handed in and their combined size in bytes. Read-only: it never
+ * alters the copied game, the screenshots or dossier.json itself.
+ */
+function summarizeOutput(outDir: string): void {
+  const dossierPath = join(outDir, 'dossier.json');
+  const dossier = JSON.parse(readFileSync(dossierPath, 'utf8')) as Record<string, unknown>;
+  const rawTitle = dossier.title ?? dossier.name ?? dossier.game_title;
+  let title = typeof rawTitle === 'string' && rawTitle.length > 0 ? rawTitle : '';
+  if (title === '') {
+    const indexHtml = readFileSync(join(outDir, 'game', 'index.html'), 'utf8');
+    title = indexHtml.match(/<title>([^<]+)<\/title>/i)?.[1]?.trim() || 'untitled entry';
+  }
+  let fileCount = 0;
+  let totalBytes = 0;
+  const countTree = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) countTree(full);
+      else if (entry.isFile()) {
+        fileCount++;
+        totalBytes += lstatSync(full).size;
+      }
+    }
+  };
+  for (const sub of ['game', 'screenshots']) {
+    const subDir = join(outDir, sub);
+    if (existsSync(subDir)) countTree(subDir);
+  }
+  console.log(`summary: "${title}" - ${fileCount} files in game/ + screenshots/, ${totalBytes} bytes total`);
+}
+
+/**
+ * Post-write self-check, also written for this entry: the hand-in is only sound if dossier.json
+ * actually landed in the output directory and the copied game still has the page a browser opens.
+ * A missing piece is a hard failure (clear message on stderr, exit code 1); when game/index.html
+ * is present its size is reported against the kit's index cap so headroom is visible on every run.
+ */
+function validateOutput(outDir: string): void {
+  const dossierPath = join(outDir, 'dossier.json');
+  if (!existsSync(dossierPath)) {
+    console.error('self-check: dossier.json is missing from the output directory; the entry cannot be judged without it');
+    process.exitCode = 1;
+    return;
+  }
+  const indexPath = join(outDir, 'game', 'index.html');
+  if (!existsSync(indexPath)) {
+    console.error('self-check: game/index.html is missing from the output directory; there is no page for a browser to open');
+    process.exitCode = 1;
+    return;
+  }
+  const indexBytes = lstatSync(indexPath).size;
+  const pct = ((indexBytes / INDEX_HTML_MAX_BYTES) * 100).toFixed(1);
+  console.log(`self-check: game/index.html is ${indexBytes} bytes (${pct}% of the ${INDEX_HTML_MAX_BYTES}-byte cap)`);
+  if (indexBytes > INDEX_HTML_MAX_BYTES) {
+    console.error(`self-check: game/index.html exceeds the ${INDEX_HTML_MAX_BYTES}-byte cap`);
+    process.exitCode = 1;
+  }
 }
 
 // ---- dossier refusals: this block is the same in every make.fun game and app kit's main.ts ----
